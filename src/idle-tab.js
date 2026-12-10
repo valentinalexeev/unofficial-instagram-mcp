@@ -17,6 +17,7 @@ export function createIdleTabController({ enabled = true } = {}) {
   }
 
   return {
+    get running() { return active > 0; },
     async use(context, page) {
       if (!active) return;
       usedContext = context;

@@ -14,7 +14,10 @@ async function getBrowserPage() {
   if (cached?.page && !cached.page.isClosed()) return cached.page;
   let ctx;
   if (!env.userDataDir) {
-    const browser = await chromium.connectOverCDP(env.cdpUrl);
+    // Keep Chrome's real visibility state when parking tabs between operations.
+    const browser = await chromium.connectOverCDP(env.cdpUrl, {
+      noDefaults: idleTab.running,
+    });
     ctx = browser.contexts()[0];
     if (!ctx) throw new Error('CDP tersambung tapi tidak ada context. Buka 1 tab Chrome dulu.');
   } else {
