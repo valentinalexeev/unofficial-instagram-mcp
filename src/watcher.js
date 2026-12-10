@@ -38,7 +38,8 @@ const fingerprint = (t) => `${t.threadId}|${(t.lastMessage || '').trim()}`;
 export class DmWatcher {
   // detect/verify bisa disuntik untuk pengujian; default-nya fungsi asli
   // dari instagram.js.
-  constructor({ snapshot, verify, onEvent, intervalMs, verifyCooldownMs, limit } = {}) {
+  constructor({ snapshot, verify, onEvent, intervalMs, verifyCooldownMs, limit, runOperation } = {}) {
+    this._runOperation = runOperation || ((operation) => operation());
     this._snapshot = snapshot || (() => ig.dmInboxSnapshot());
     this._verify = verify || ((lim) => ig.dmCheck({ limit: lim }));
     this._onEvent = onEvent || (() => {});
@@ -118,6 +119,14 @@ export class DmWatcher {
     if (this.polling || !this.running) return;
     this.polling = true;
     try {
+      await this._runOperation(() => this._pollOnce());
+    } finally {
+      this.polling = false;
+    }
+  }
+
+  async _pollOnce() {
+    try {
       const snap = await this._snapshot();
       this.lastPollAt = new Date().toISOString();
       this.lastError = null;
@@ -164,16 +173,14 @@ export class DmWatcher {
       this.lastError = e.message;
       this._state = 'error';
       this._emitState('error', { reason: e.message });
-    } finally {
-      this.polling = false;
     }
   }
 }
 
 // Singleton untuk server MCP + tool: satu watcher per proses server.
 let shared = null;
-export function getWatcher(onEvent) {
-  if (!shared) shared = new DmWatcher({ onEvent });
+export function getWatcher(onEvent, runOperation) {
+  if (!shared) shared = new DmWatcher({ onEvent, runOperation });
   else if (onEvent) shared._onEvent = onEvent;
   return shared;
 }

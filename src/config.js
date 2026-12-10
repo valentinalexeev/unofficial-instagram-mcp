@@ -14,6 +14,7 @@ export const env = {
   cdpUrl: process.env.CDP_URL || 'http://127.0.0.1:9222',
   userDataDir: process.env.USER_DATA_DIR || '',
   dryRun: process.env.IG_DRY_RUN !== 'false',
+  parkIdleTab: process.env.IG_PARK_IDLE_TAB !== 'false',
   minDelayMs: Number(process.env.MIN_DELAY_MS || 2500),
   maxDelayMs: Number(process.env.MAX_DELAY_MS || 7000),
   selftestOnConnect: process.env.IG_SELFTEST_ON_CONNECT === 'true',

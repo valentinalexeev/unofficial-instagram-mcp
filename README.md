@@ -393,6 +393,19 @@ npm run selftest -- full
 
 Set `IG_SELFTEST_ON_CONNECT=true` if you want the safe level to run once automatically when the MCP server first connects. The result is written to the server log (stderr).
 
+## Idle browser tab (MCP server)
+
+After a browser operation finishes, the server foregrounds a reusable blank
+tab. Instagram stays open and signed in in the background. The next browser
+operation brings it back to the foreground. This lets Chrome skip work such
+as animation frames and throttle eligible timers on the
+[background page](https://developer.chrome.com/blog/background_tabs/), which
+can reduce idle rendering and CPU use. It does not unload the Instagram tab
+or guarantee a particular resource saving.
+
+Set `IG_PARK_IDLE_TAB=false` if you want Instagram to remain in front, for
+example when troubleshooting or signing in manually.
+
 ## Configuration
 
 The server reads values from the environment and from `.env` in the project root.
@@ -402,6 +415,7 @@ The server reads values from the environment and from `.env` in the project root
 | `CDP_URL` | `http://127.0.0.1:9222` | Chrome DevTools Protocol address. |
 | `USER_DATA_DIR` | Empty | Optional persistent browser profile. When set, the server opens that profile instead of connecting over CDP. Sign in manually once. |
 | `IG_DRY_RUN` | `true` | When `true`, write tools simulate the final action. Set to `false` only when you are ready to perform real actions. |
+| `IG_PARK_IDLE_TAB` | `true` | Foreground a reusable blank tab after MCP browser work. |
 | `IG_WATCH_INTERVAL_MS` | `60000` | DM watcher snapshot interval in milliseconds (minimum 15000). |
 | `IG_WATCH_ON_CONNECT` | `false` | When `true`, the DM watcher starts automatically when the MCP server connects. |
 | `IG_WATCH_LIMIT` | `8` | How many threads the watcher verifies when the inbox changes. |

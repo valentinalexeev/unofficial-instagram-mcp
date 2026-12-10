@@ -3,6 +3,7 @@ import { toolList, findTool } from './tools.js';
 import { runSelfTest, SELFTEST_WARNING } from './selftest.js';
 import { getWatcher } from './watcher.js';
 import { env } from './config.js';
+import { withBrowserOperation } from './browser.js';
 
 // MCP server TANPA SDK: JSON-RPC 2.0 per baris di stdio (newline-delimited),
 // sesuai spek MCP stdio transport. Ringan: satu-satunya dependensi project = playwright-core.
@@ -17,7 +18,7 @@ function maybeAutoSelfTest() {
   selftestStarted = true;
   console.error('[selftest] IG_SELFTEST_ON_CONNECT=true: menjalankan self-test level safe...');
   console.error(`[selftest] ${SELFTEST_WARNING}`);
-  runSelfTest({ level: 'safe' })
+  withBrowserOperation(() => runSelfTest({ level: 'safe' }))
     .then((r) => console.error(`[selftest] selesai: ${r.passed ?? 0} lulus, ${r.failed ?? 0} gagal. Detail: panggil tool ig_selftest.`))
     .catch((e) => console.error(`[selftest] gagal jalan: ${e.message}`));
 }
@@ -32,7 +33,7 @@ const replyError = (id, code, message) => send({ jsonrpc: '2.0', id, error: { co
 // tetap bisa menarik event yang sama lewat tool dm_events (jalur pasti).
 const watcher = getWatcher((event) => {
   send({ jsonrpc: '2.0', method: 'notifications/message', params: { level: 'info', logger: 'dm-watch', data: JSON.stringify(event) } });
-});
+}, withBrowserOperation);
 let watchAutoStarted = false;
 function maybeAutoWatch() {
   if (watchAutoStarted || !env.watchOnConnect) return;
@@ -61,7 +62,7 @@ async function handle(msg) {
       const tool = findTool(params?.name);
       if (!tool) return replyError(id, -32602, `Tool tidak dikenal: ${params?.name}`);
       try {
-        const result = await tool.run(params.arguments || {});
+        const result = await withBrowserOperation(() => tool.run(params.arguments || {}));
         reply(id, { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] });
       } catch (e) {
         reply(id, { content: [{ type: 'text', text: `Error: ${e.message}` }], isError: true });
