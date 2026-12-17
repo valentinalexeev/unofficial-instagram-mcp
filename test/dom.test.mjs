@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { chromium } from 'playwright-core';
-import { collectUsernamesFromDialog, extractCommentsFromPage, tagCommentLikeButton } from '../src/instagram.js';
+import { collectUsernamesFromDialog, discoverDmRows, extractCommentsFromPage, tagCommentLikeButton } from '../src/instagram.js';
 
 function findShell() {
   const base = path.join(os.homedir(), '.cache', 'ms-playwright');
@@ -146,5 +146,25 @@ assert.strictEqual(missingState, null);
 console.log('ok - unknown comment text tags nothing');
 passed++;
 
+const notes = '<ul><li><div role="button" tabindex="0" style="width:96px;height:140px"><img alt="Avatar">Your note</div></li></ul>';
+const inboxLayouts = [
+  ['<div aria-label="Thread list">', '</div>'],
+  ['<main><div role="list">', '</div></main>'],
+];
+for (const [open, close] of inboxLayouts) {
+  await page.setContent(open + notes + close);
+  const args = { navSel: '[aria-label="Thread list"]', mark: true };
+  const loading = await page.evaluate(discoverDmRows, args);
+  assert.deepStrictEqual(loading.rows, [], 'Notes alone must not be returned as a conversation');
+  assert.strictEqual(loading.empty, false, 'the caller must continue waiting for conversations');
+
+  const thread = '<div role="button" style="width:399px;height:72px"><img alt="Avatar">Conversation</div>';
+  await page.setContent(open + notes + thread + close);
+  const loaded = await page.evaluate(discoverDmRows, args);
+  assert.deepStrictEqual(loaded.rows.map((row) => row.name), ['Conversation']);
+  assert.strictEqual(await page.locator('[data-ig-mcp-dm-row="0"]').innerText(), 'Conversation');
+  passed++;
+}
+
 await browser.close();
-console.log(`DOM FIXTURE TESTS PASSED (${passed}/${FIXTURES.length + 5})`);
+console.log(`DOM FIXTURE TESTS PASSED (${passed}/${FIXTURES.length + 5 + inboxLayouts.length})`);

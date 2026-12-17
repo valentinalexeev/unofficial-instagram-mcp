@@ -40,6 +40,13 @@ export function discoverDmRows({ navSel, mark = false }) {
   const avatar = (el) => [...el.querySelectorAll('img')].some(visible);
   const excluded = (el) => /^(new message|search|requests?|settings|more options|back|close)$/i
     .test((el.getAttribute('aria-label') || el.innerText || '').trim());
+  // Notes can render before conversations and also contain avatar buttons.
+  // Apply the row dimensions to every fallback so Notes cannot end the wait.
+  const conversationControl = (el) => {
+    if (!visible(el) || excluded(el) || !avatar(el)) return false;
+    const { width, height } = el.getBoundingClientRect();
+    return height >= 36 && height <= 110 && (width >= 1.4 * height || width <= 110);
+  };
   const candidates = links.filter(idOf);
   if (!candidates.length) {
     // Verified live DOM: the thread list is an ARIA navigation, not <nav>;
@@ -47,12 +54,7 @@ export function discoverDmRows({ navSel, mark = false }) {
     // Do not select nested profile links or "Your note" tiles.
     for (const container of containers) {
       const semantic = [...container.querySelectorAll('div[role="button"][tabindex="0"]')];
-      const matching = semantic.filter(el => {
-        const r = el.getBoundingClientRect();
-        return visible(el) && !excluded(el) && avatar(el)
-          && r.height >= 36 && r.height <= 110
-          && (r.width >= 1.4 * r.height || r.width <= 110);
-      });
+      const matching = semantic.filter(conversationControl);
       for (const el of matching) {
         if (candidates.some(other => other === el || other.contains(el) || el.contains(other))) continue;
         candidates.push(el);
@@ -61,7 +63,7 @@ export function discoverDmRows({ navSel, mark = false }) {
     // Older desktop layouts do not expose tabindex on the conversation.
     if (!candidates.length) for (const container of containers) {
       for (const el of container.querySelectorAll('button,[role="button"],[role="row"],[role="listitem"]')) {
-        if (!visible(el) || excluded(el) || !avatar(el)) continue;
+        if (!conversationControl(el)) continue;
         if (candidates.some(other => other.contains(el) || el.contains(other))) continue;
         candidates.push(el);
       }
@@ -72,7 +74,7 @@ export function discoverDmRows({ navSel, mark = false }) {
   if (!candidates.length) {
     for (const root of document.querySelectorAll('main [role="list"], main [role="grid"], [role="main"] [role="list"], [role="main"] [role="grid"]')) {
       for (const el of root.querySelectorAll('[role="row"],[role="listitem"],[role="button"],button')) {
-        if (!visible(el) || excluded(el) || !avatar(el)) continue;
+        if (!conversationControl(el)) continue;
         if (candidates.some((other) => other.contains(el) || el.contains(other))) continue;
         candidates.push(el);
       }
