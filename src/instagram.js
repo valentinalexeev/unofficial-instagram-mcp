@@ -17,61 +17,239 @@ export async function status() {
 }
 
 // ---------- DM ----------
+const DM_ROW_MARKER = 'data-ig-mcp-dm-row';
+
+// One discovery implementation for both list and watcher. Prefer actual DM
+// links, then scoped semantic controls (including React div[role=button]).
+export function discoverDmRows({ navSel, mark = false }) {
+  const path = location.pathname;
+  const blocked = /\/(accounts\/login|auth_platform\/|challenge\/|checkpoint\/)/.test(path)
+    || Boolean(document.querySelector('input[name="username"], form[action*="login"]'));
+  const profile = [...document.querySelectorAll('a')].find((a) =>
+    /'s profile picture/.test(a.getAttribute('aria-label') || '') ||
+    /profile picture/.test(a.querySelector('img')?.alt || ''));
+  const signedInUser = (profile?.getAttribute('aria-label') || profile?.querySelector('img')?.alt || '')
+    .match(/^(.+?)'s profile picture/)?.[1] || null;
+  const visible = (el) => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden';
+  const containers = [...new Set([
+    ...document.querySelectorAll(navSel),
+    ...document.querySelectorAll('[aria-label="Thread list"], [aria-label="Chats"], [aria-label="Conversations"]'),
+  ])].filter(visible);
+  const links = [...document.querySelectorAll('a[href*="/direct/t/"]')].filter(visible);
+  const idOf = (el) => (el.getAttribute('href') || '').match(/(?:^|\/)direct\/t\/(\d+)(?:[/?#]|$)/)?.[1];
+  const avatar = (el) => [...el.querySelectorAll('img')].some(visible);
+  const excluded = (el) => /^(new message|search|requests?|settings|more options|back|close)$/i
+    .test((el.getAttribute('aria-label') || el.innerText || '').trim());
+  const candidates = links.filter(idOf);
+  if (!candidates.length) {
+    // Verified live DOM: the thread list is an ARIA navigation, not <nav>;
+    // each real conversation is a focusable div[role=button] with an avatar.
+    // Do not select nested profile links or "Your note" tiles.
+    for (const container of containers) {
+      const semantic = [...container.querySelectorAll('div[role="button"][tabindex="0"]')];
+      const matching = semantic.filter(el => {
+        const r = el.getBoundingClientRect();
+        return visible(el) && !excluded(el) && avatar(el)
+          && r.height >= 36 && r.height <= 110
+          && (r.width >= 1.4 * r.height || r.width <= 110);
+      });
+      for (const el of matching) {
+        if (candidates.some(other => other === el || other.contains(el) || el.contains(other))) continue;
+        candidates.push(el);
+      }
+    }
+    // Older desktop layouts do not expose tabindex on the conversation.
+    if (!candidates.length) for (const container of containers) {
+      for (const el of container.querySelectorAll('button,[role="button"],[role="row"],[role="listitem"]')) {
+        if (!visible(el) || excluded(el) || !avatar(el)) continue;
+        if (candidates.some(other => other.contains(el) || el.contains(other))) continue;
+        candidates.push(el);
+      }
+    }
+  }
+  // Some layouts replace the labelled navigation with an ARIA list/grid.
+  // Only consider entries inside those lists with a visible conversation avatar.
+  if (!candidates.length) {
+    for (const root of document.querySelectorAll('main [role="list"], main [role="grid"], [role="main"] [role="list"], [role="main"] [role="grid"]')) {
+      for (const el of root.querySelectorAll('[role="row"],[role="listitem"],[role="button"],button')) {
+        if (!visible(el) || excluded(el) || !avatar(el)) continue;
+        if (candidates.some((other) => other.contains(el) || el.contains(other))) continue;
+        candidates.push(el);
+      }
+    }
+  }
+  if (mark) document.querySelectorAll('[data-ig-mcp-dm-row]').forEach((el) => el.removeAttribute('data-ig-mcp-dm-row'));
+  const rows = [];
+  const seen = new Set();
+  for (const el of candidates) {
+    const threadId = idOf(el) || null;
+    const lines = (el.innerText || '').split('\n').map((line) => line.trim()).filter(Boolean);
+    const identity = lines[0] || el.getAttribute('aria-label') || el.querySelector('img')?.alt || '';
+    const key = threadId || ('row-' + rows.length + '-' + identity);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const unread = [...el.querySelectorAll('*')].some((n) => {
+      const w = getComputedStyle(n).fontWeight;
+      return (w === 'bold' || Number(w) >= 600) && (n.textContent || '').trim().length > 2;
+    });
+    if (mark) el.setAttribute('data-ig-mcp-dm-row', String(rows.length));
+    rows.push({ key, threadId, name: identity, preview: lines.at(-1) || '', unread });
+  }
+  const empty = containers.some((el) => /^(no messages|no conversations|no chats)[.!]?$/im.test(el.innerText || ''));
+  return { path, blocked, signedInUser, rows, empty, diagnostics: {
+    labelledContainers: containers.length, directLinks: links.length, candidates: candidates.length,
+  }};
+}
+
+async function findDmRows(page, { mark = false, wait = true } = {}) {
+  const deadline = Date.now() + (wait ? 8000 : 0);
+  let result;
+  do {
+    result = await page.evaluate(discoverDmRows, { navSel: S.dm.threadListNav, mark });
+    if (result.blocked) throw new Error('Instagram authentication challenge/login required; resume manually in the browser.');
+    if (!/^\/direct\//.test(result.path)) throw new Error('Instagram Direct did not load: ' + result.path);
+    if (result.rows.length || result.empty) return result;
+    if (Date.now() < deadline) await sleep(350);
+  } while (Date.now() < deadline);
+  throw new Error('Instagram Direct thread selector returned no candidates. DOM counts: ' + JSON.stringify(result.diagnostics));
+}
+
 export async function dmListThreads({ limit = 10 } = {}) {
   const page = await getPage();
   await page.goto(S.dm.inboxUrl, { waitUntil: 'domcontentloaded' });
-  await sleep(2500); await dismissDialogs(page);
-  // Layout terverifikasi: daftar sering menyusut jadi avatar saja -> klik-scan adalah jalur utama.
-  const items = page.locator(`${S.dm.threadListNav} button, ${S.dm.threadListNav} a`);
-  const n = Math.min(await items.count().catch(() => 0), limit);
-  const threads = [];
-  for (let i = 0; i < n; i++) {
-    await items.nth(i).click().catch(() => {});
-    await sleep(1200 + Math.floor(Math.random() * 1400));
-    const m = page.url().match(/\/direct\/t\/(\d+)/);
-    if (m) {
-      const head = await readThreadHead(page);
-      threads.push({ position: i + 1, threadId: m[1], username: head.username, name: head.name, lastMessageFromMe: head.lastFromMe, lastMessage: head.lastText });
+  await dismissDialogs(page);
+  const first = await findDmRows(page, { mark: true });
+  const n = Math.min(first.rows.length, Math.max(0, limit));
+  const threads = [], failures = [];
+  const seen = new Set();
+  const maxAttempts = Math.min(first.rows.length, n + 3);
+  for (let i = 0; i < maxAttempts && threads.length < n; i++) {
+    const state = i === 0 ? first : await findDmRows(page, { mark: true });
+    const row = state.rows.find(r => r.key === first.rows[i].key);
+    if (!row) continue;
+    const prior = new URL(page.url()).pathname;
+    if (row.threadId) {
+      await page.goto(threadUrl(row.threadId), { waitUntil: 'domcontentloaded' });
+    } else {
+      const idx = state.rows.indexOf(row);
+      const target = page.locator('[' + DM_ROW_MARKER + '="' + idx + '"]');
+      try {
+        const rect = await target.boundingBox();
+        // Click within the row's text/avatar area, avoiding its overflow menu.
+        await target.click({ timeout: 5000, ...(rect ? {
+          position: { x: Math.min(rect.width * 0.4, 160), y: rect.height / 2 }
+        } : {}) });
+        await page.waitForURL(u => /\/direct\/t\/\d+/.test(u.pathname) && u.pathname !== prior
+          || /\/(accounts\/login|auth_platform\/|challenge\/|checkpoint\/)/.test(u.pathname), { timeout: 6500 });
+      } catch (error) {
+        failures.push({ position: i + 1, reason: error.name === 'TimeoutError' ? 'thread navigation timed out' : 'row click failed' });
+      }
     }
-    await page.goto(S.dm.inboxUrl, { waitUntil: 'domcontentloaded' }).catch(() => {});
-    await sleep(800 + Math.floor(Math.random() * 900));
+    const path = new URL(page.url()).pathname;
+    if (/\/(accounts\/login|auth_platform\/|challenge\/|checkpoint\/)/.test(path))
+      throw new Error('Instagram authentication challenge/login required; resume manually in the browser.');
+    const m = path.match(/\/direct\/t\/(\d+)/);
+    if (m && (row.threadId || path !== prior) && !seen.has(m[1])) {
+      seen.add(m[1]);
+      const head = await readThreadHead(page);
+      threads.push({ position: i + 1, threadId: m[1], username: head.username, name: head.name || row.name, lastMessageFromMe: head.lastFromMe, lastMessage: head.lastText || row.preview });
+    }
+    // The verified desktop layout keeps the thread list visible on /direct/t/.
+    // Revisit inbox only if the current thread hides it.
+    if (i + 1 < maxAttempts && threads.length < n) {
+      const list = await page.evaluate(discoverDmRows, { navSel: S.dm.threadListNav });
+      if (!list.rows.length) await page.goto(S.dm.inboxUrl, { waitUntil: 'domcontentloaded' });
+    }
   }
-  return { count: threads.length, threads, note: 'Membuka thread dapat menandainya terbaca di Instagram.' };
+  if (n && !threads.length) throw new Error('Instagram Direct candidates found, but no valid thread URL opened: ' + JSON.stringify(failures));
+  return { count: threads.length, threads, ...(failures.length ? { failures } : {}), note: 'Membuka thread dapat menandainya terbaca di Instagram.' };
 }
 
-async function readThreadHead(page) {
-  return page.evaluate(() => {
-    const heading = document.querySelector('h2');
-    const lines = (heading?.parentElement?.innerText || '').split('\n').map((s) => s.trim()).filter(Boolean);
-    const arts = [...document.querySelectorAll('article')];
-    const last = arts[arts.length - 1];
-    let lastFromMe = null, lastText = '';
-    if (last) {
-      const r = last.getBoundingClientRect();
-      lastFromMe = (r.left + r.width / 2) > window.innerWidth * 0.58;
-      lastText = (last.getAttribute('aria-label') || last.innerText || '').trim().slice(0, 200);
+// Verified live layout uses div[role="article"], not native <article>.
+// Extract both formats and measure direction against the conversation pane,
+// not the entire viewport (the inbox occupies the left side).
+export function extractDmConversation({ navSel, limit = 20 }) {
+  const visible = el => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden';
+  const list = [...document.querySelectorAll(navSel + ',[aria-label="Thread list"]')].find(visible);
+  const listRight = list?.getBoundingClientRect().right || 0;
+  const headings = [...document.querySelectorAll('h2,[role="heading"][aria-level="2"]')].filter(visible);
+  const heading = headings.filter(el => el.getBoundingClientRect().left >= listRight - 2).at(-1)
+    || headings.at(-1);
+  const name = (heading?.innerText || heading?.textContent || '').trim();
+  let username = '';
+  if (heading) {
+    // The peer's subtitle sits near the second h2. Never read the inbox
+    // account heading or the entire page as the peer name.
+    let node = heading.parentElement;
+    for (let i = 0; node && i < 4 && !username; i++, node = node.parentElement) {
+      const r = node.getBoundingClientRect();
+      if (r.height > 140) break;
+      const lines = (node.innerText || '').split('\n').map(s => s.trim()).filter(Boolean);
+      const candidate = lines[lines.indexOf(name) + 1];
+      if (candidate && candidate !== name && /^@?[a-zA-Z0-9._]{1,30}$/.test(candidate))
+        username = candidate.replace(/^@/, '');
     }
-    return { name: lines[0] || '', username: lines[1] || '', lastFromMe, lastText };
-  }).catch(() => ({ name: '', username: '', lastFromMe: null, lastText: '' }));
+  }
+  const paneLeft = Math.max(listRight, 0);
+  const paneRight = innerWidth;
+  const paneMid = paneLeft + (paneRight - paneLeft) / 2;
+  const raw = [...document.querySelectorAll('article,[role="article"]')].filter(visible);
+  const articles = raw.filter(el => !raw.some(other => other !== el && other.contains(el)))
+    .filter(el => el.getBoundingClientRect().right > paneLeft);
+  const messages = [];
+  for (const el of articles) {
+    const aria = (el.getAttribute('aria-label') || '').trim();
+    const body = (el.innerText || '').trim();
+    const links = [...new Set([...el.querySelectorAll('a[href]')].map(a => {
+      try {
+        const u = new URL(a.getAttribute('href'), location.origin);
+        if (u.hostname === 'www.instagram.com' || u.hostname === 'instagram.com') {
+          if (/^\/(p|reel|reels)\//.test(u.pathname)) return u.origin + u.pathname;
+        } else if (u.protocol === 'https:' || u.protocol === 'http:') return u.href;
+      } catch {}
+      return null;
+    }).filter(Boolean))];
+    let text = body || aria;
+    if (!text && (el.querySelector('img,video,svg[aria-label]') || links.length))
+      text = '[Attachment]';
+    if (!text && !links.length) continue;
+    const box = el.getBoundingClientRect();
+    let r = box;
+    if (box.width > (paneRight - paneLeft) * 0.8) {
+      const inner = [...el.querySelectorAll('div,span,a,img,video')].map(child => child.getBoundingClientRect())
+        .filter(b => b.width > 25 && b.height > 10 && b.width < (paneRight - paneLeft) * 0.75)
+        .sort((a, b) => b.width * b.height - a.width * a.height);
+      r = inner[0] || box;
+    }
+    const mid = r.left + r.width / 2;
+    let fromMe = Math.abs(mid - paneMid) < 20 ? null : mid > paneMid;
+    if (/^you sent\b/i.test(aria)) fromMe = true;
+    messages.push({ text: text.slice(0, 4000), fromMe, ...(links.length ? { links } : {}) });
+  }
+  const last = messages.at(-1);
+  return { name, username, lastFromMe: last?.fromMe ?? null, lastText: last?.text?.slice(0, 200) || '',
+    messages: limit > 0 ? messages.slice(-limit) : [], diagnostics: { articles: articles.length, headings: headings.length } };
+}
+
+async function readThreadHead(page, limit = 20) {
+  await page.locator('article,[role="article"],[contenteditable="true"]').first().waitFor({ state: 'visible', timeout: 10000 }).catch(() => {});
+  const result = await page.evaluate(extractDmConversation, { navSel: S.dm.threadListNav, limit });
+  return result;
 }
 
 export async function dmReadThread({ threadId, limit = 20 }) {
   const page = await getPage();
   await page.goto(threadUrl(threadId), { waitUntil: 'domcontentloaded' });
-  await sleep(2500); await dismissDialogs(page);
-  const head = await readThreadHead(page);
-  const messages = await page.evaluate((sel) => {
-    const out = [];
-    for (const el of document.querySelectorAll(sel)) {
-      const text = (el.getAttribute('aria-label') || el.innerText || '').trim();
-      if (!text || text.length > 2000) continue;
-      const r = el.getBoundingClientRect();
-      if (!r.width) continue;
-      out.push({ text, fromMe: (r.left + r.width / 2) > window.innerWidth * 0.58 });
-    }
-    return out;
-  }, S.dm.messageBubble).catch(() => []);
-  return { threadId: String(threadId), ...head, messages: messages.slice(-limit) };
+  await dismissDialogs(page);
+  // React can render the composer first; wait specifically for message rows
+  // before taking a snapshot, but retain diagnostics for genuinely empty threads.
+  await page.locator('article,[role="article"]').first().waitFor({ state: 'visible', timeout: 10000 }).catch(() => {});
+  const path = new URL(page.url()).pathname;
+  if (/\/(accounts\/login|auth_platform\/|challenge\/|checkpoint\/)/.test(path))
+    throw new Error('Instagram authentication challenge/login required; resume manually in the browser.');
+  if (!path.match(/\/direct\/t\/\d+/)) throw new Error('Instagram thread did not load: ' + path);
+  const head = await readThreadHead(page, limit);
+  return { threadId: String(threadId), ...head };
 }
 
 export async function dmCheck({ limit = 10 } = {}) {
@@ -87,37 +265,12 @@ export async function dmCheck({ limit = 10 } = {}) {
 // dmCheck sebelum membuat event pesan baru.
 export async function dmInboxSnapshot() {
   const page = await getPage();
-  if (!page.url().includes('/direct/')) await page.goto(S.dm.inboxUrl, { waitUntil: 'domcontentloaded' });
-  await sleep(1800);
-  return page.evaluate((navSel) => {
-    const loginForm = document.querySelector('input[name="username"], form[action*="login"]');
-    const onLoginPage = location.pathname.includes('/accounts/login') || Boolean(loginForm);
-    const a = [...document.querySelectorAll('a')].find((x) => /'s profile picture/.test(x.getAttribute('aria-label') || '') || /profile picture/.test(x.querySelector('img')?.alt || ''));
-    const m = (a?.getAttribute('aria-label') || a?.querySelector('img')?.alt || '').match(/^(.+?)'s profile picture/);
-    const signedInUser = m ? m[1] : null;
-    if (onLoginPage || !signedInUser) return { signedIn: false, signedInUser: null, rows: [] };
-    const rows = []; const seen = new Set();
-    const pushRow = (key, el) => {
-      if (!key || seen.has(key)) return;
-      const lines = (el.innerText || '').split('\n').map((s) => s.trim()).filter(Boolean);
-      if (!lines.length) return;
-      seen.add(key);
-      const bold = [...el.querySelectorAll('*')].some((n) => {
-        const w = getComputedStyle(n).fontWeight;
-        return (w === 'bold' || Number(w) >= 600) && (n.textContent || '').trim().length > 2;
-      });
-      rows.push({ key, name: lines[0] || '', preview: lines[lines.length - 1] || '', unread: bold });
-    };
-    for (const link of document.querySelectorAll('a[href^="/direct/t/"]')) {
-      const mm = (link.getAttribute('href') || '').match(/\/direct\/t\/(\d+)/);
-      if (mm) pushRow(mm[1], link);
-    }
-    if (!rows.length) {
-      const nav = document.querySelector(navSel);
-      if (nav) [...nav.querySelectorAll('button, a, [role="button"]')].forEach((el, i) => pushRow(`row-${i}-${(el.innerText || '').split('\n')[0] || ''}`, el));
-    }
-    return { signedIn: true, signedInUser, rows: rows.slice(0, 30) };
-  }, S.dm.threadListNav).catch(() => ({ signedIn: false, signedInUser: null, rows: [] }));
+  const path = new URL(page.url()).pathname;
+  if (/\/(accounts\/login|auth_platform\/|challenge\/|checkpoint\/)/.test(path))
+    return { signedIn: false, signedInUser: null, rows: [] };
+  if (!path.includes('/direct/')) await page.goto(S.dm.inboxUrl, { waitUntil: 'domcontentloaded' });
+  const result = await findDmRows(page, { wait: true });
+  return { signedIn: Boolean(result.signedInUser), signedInUser: result.signedInUser, rows: result.rows.slice(0, 30) };
 }
 
 export async function dmSend({ threadId, text }) {
