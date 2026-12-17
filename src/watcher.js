@@ -100,9 +100,15 @@ export class DmWatcher {
     this.running = true;
     this.startedAt = new Date().toISOString();
     this._state = 'baselining';
+    this._baselineDone = false;
+    this._snapshotSig = null;
+    this._known.clear();
+    this.lastVerifyAt = 0;
     await this._poll().catch(() => {});
-    this.timer = setInterval(() => { this._poll().catch(() => {}); }, this.intervalMs);
-    this.timer.unref?.();
+    if (this.running) {
+      this.timer = setInterval(() => { this._poll().catch(() => {}); }, this.intervalMs);
+      this.timer.unref?.();
+    }
     return this.status();
   }
 
@@ -131,7 +137,7 @@ export class DmWatcher {
       const sig = (snap.rows || []).map((r) => `${r.key}:${r.preview}:${r.unread ? 1 : 0}`).join('\n');
       if (!this._baselineDone) {
         // Baseline: verifikasi sekali untuk mencatat fingerprint awal.
-        const v = await this._verify(this.limit).catch(() => null);
+        const v = await this._verify(this.limit);
         if (v?.needsReply) for (const t of v.needsReply) this._known.add(fingerprint(t));
         this._snapshotSig = sig;
         this._baselineDone = true;
@@ -141,12 +147,12 @@ export class DmWatcher {
       }
       this._state = 'watching';
       if (sig === this._snapshotSig) return; // tidak ada perubahan terlihat
-      this._snapshotSig = sig;
       // Ada perubahan: verifikasi, dibatasi cooldown.
       const now = Date.now();
       if (now - this.lastVerifyAt < this.verifyCooldownMs) return;
       this.lastVerifyAt = now;
       const v = await this._verify(this.limit);
+      this._snapshotSig = sig;
       for (const t of v?.needsReply || []) {
         const fp = fingerprint(t);
         if (this._known.has(fp)) continue;

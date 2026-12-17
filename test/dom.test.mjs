@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { chromium } from 'playwright-core';
-import { collectUsernamesFromDialog, discoverDmRows, extractCommentsFromPage, tagCommentLikeButton } from '../src/instagram.js';
+import { collectUsernamesFromDialog, discoverDmRows, extractCommentsFromPage, extractDmConversation, tagCommentLikeButton } from '../src/instagram.js';
 
 function findShell() {
   const base = path.join(os.homedir(), '.cache', 'ms-playwright');
@@ -166,5 +166,28 @@ for (const [open, close] of inboxLayouts) {
   passed++;
 }
 
+await page.setContent(`
+  <div aria-label="Thread list" style="width:400px">
+    <div role="button" tabindex="0" style="width:399px;height:72px">
+      <img alt="Avatar"><div>test.account</div><div>fresh DM</div>
+      <div>· <abbr>1m</abbr></div><div>More options</div>
+    </div>
+  </div>
+  <section style="margin-left:420px">
+    <a href="/test.account/"><h2>test.account</h2><span>Active now</span></a>
+    <div role="article" style="width:150px">fresh DM</div>
+  </section>
+`);
+const dmArgs = { navSel: '[aria-label="Thread list"]' };
+const inbox = await page.evaluate(discoverDmRows, dmArgs);
+assert.strictEqual(inbox.rows[0].preview, 'fresh DM');
+await page.locator('abbr').evaluate(el => { el.textContent = '2m'; });
+assert.strictEqual((await page.evaluate(discoverDmRows, dmArgs)).rows[0].preview, 'fresh DM');
+const conversation = await page.evaluate(extractDmConversation, dmArgs);
+assert.strictEqual(conversation.username, 'test.account');
+assert.strictEqual(conversation.lastText, 'fresh DM');
+assert.strictEqual(conversation.lastFromMe, false);
+passed++;
+
 await browser.close();
-console.log(`DOM FIXTURE TESTS PASSED (${passed}/${FIXTURES.length + 5 + inboxLayouts.length})`);
+console.log(`DOM FIXTURE TESTS PASSED (${passed}/${FIXTURES.length + 6 + inboxLayouts.length})`);

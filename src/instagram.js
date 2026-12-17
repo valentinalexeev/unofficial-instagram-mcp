@@ -18,6 +18,7 @@ export async function status() {
 
 // ---------- DM ----------
 const DM_ROW_MARKER = 'data-ig-mcp-dm-row';
+const DM_ARTICLE_SELECTOR = 'article,[role="article"]';
 
 // One discovery implementation for both list and watcher. Prefer actual DM
 // links, then scoped semantic controls (including React div[role=button]).
@@ -95,7 +96,10 @@ export function discoverDmRows({ navSel, mark = false }) {
       return (w === 'bold' || Number(w) >= 600) && (n.textContent || '').trim().length > 2;
     });
     if (mark) el.setAttribute('data-ig-mcp-dm-row', String(rows.length));
-    rows.push({ key, threadId, name: identity, preview: lines.at(-1) || '', unread });
+    // The preview follows the conversation name. Relative time and row
+    // actions follow the preview, and can change without a new message.
+    const preview = lines[1] || '';
+    rows.push({ key, threadId, name: identity, preview, unread });
   }
   const empty = containers.some((el) => /^(no messages|no conversations|no chats)[.!]?$/im.test(el.innerText || ''));
   return { path, blocked, signedInUser, rows, empty, diagnostics: {
@@ -130,12 +134,21 @@ export async function dmListThreads({ limit = 10 } = {}) {
     const row = state.rows.find(r => r.key === first.rows[i].key);
     if (!row) continue;
     const prior = new URL(page.url()).pathname;
+    let previousArticle;
     if (row.threadId) {
       await page.goto(threadUrl(row.threadId), { waitUntil: 'domcontentloaded' });
     } else {
       const idx = state.rows.indexOf(row);
       const target = page.locator('[' + DM_ROW_MARKER + '="' + idx + '"]');
       try {
+        previousArticle = await page.evaluate((selector) => {
+          for (const old of document.querySelectorAll('[data-ig-mcp-previous-article]'))
+            old.removeAttribute('data-ig-mcp-previous-article');
+          const article = [...document.querySelectorAll(selector)].filter(el => el.getClientRects().length).at(-1);
+          if (!article) return null;
+          article.setAttribute('data-ig-mcp-previous-article', '');
+          return article.innerText;
+        }, DM_ARTICLE_SELECTOR);
         const rect = await target.boundingBox();
         // Click within the row's text/avatar area, avoiding its overflow menu.
         await target.click({ timeout: 5000, ...(rect ? {
@@ -153,7 +166,7 @@ export async function dmListThreads({ limit = 10 } = {}) {
     const m = path.match(/\/direct\/t\/(\d+)/);
     if (m && (row.threadId || path !== prior) && !seen.has(m[1])) {
       seen.add(m[1]);
-      const head = await readThreadHead(page);
+      const head = await readThreadHead(page, 20, previousArticle);
       threads.push({ position: i + 1, threadId: m[1], username: head.username, name: head.name || row.name, lastMessageFromMe: head.lastFromMe, lastMessage: head.lastText || row.preview });
     }
     // The verified desktop layout keeps the thread list visible on /direct/t/.
@@ -180,6 +193,8 @@ export function extractDmConversation({ navSel, limit = 20 }) {
   const name = (heading?.innerText || heading?.textContent || '').trim();
   let username = '';
   if (heading) {
+    const profilePath = heading.closest('a[href]')?.getAttribute('href') || '';
+    username = profilePath.match(/^\/([a-zA-Z0-9._]{1,30})\/?(?:[?#].*)?$/)?.[1] || '';
     // The peer's subtitle sits near the second h2. Never read the inbox
     // account heading or the entire page as the peer name.
     let node = heading.parentElement;
@@ -233,9 +248,15 @@ export function extractDmConversation({ navSel, limit = 20 }) {
     messages: limit > 0 ? messages.slice(-limit) : [], diagnostics: { articles: articles.length, headings: headings.length } };
 }
 
-async function readThreadHead(page, limit = 20) {
-  await page.locator('article,[role="article"],[contenteditable="true"]').first().waitFor({ state: 'visible', timeout: 10000 }).catch(() => {});
+async function readThreadHead(page, limit = 20, previousArticle = null) {
+  const ready = await page.waitForFunction(({ selector, previousArticle }) => {
+    const last = [...document.querySelectorAll(selector)].filter(el => el.getClientRects().length).at(-1);
+    return last && (previousArticle === null || !last.hasAttribute('data-ig-mcp-previous-article')
+      || last.innerText !== previousArticle);
+  }, { selector: DM_ARTICLE_SELECTOR, previousArticle }, { polling: 100, timeout: 10000 }).then(() => true, () => false);
   const result = await page.evaluate(extractDmConversation, { navSel: S.dm.threadListNav, limit });
+  if (!ready && previousArticle !== null)
+    return { ...result, lastFromMe: null, lastText: '', messages: [] };
   return result;
 }
 
@@ -243,9 +264,6 @@ export async function dmReadThread({ threadId, limit = 20 }) {
   const page = await getPage();
   await page.goto(threadUrl(threadId), { waitUntil: 'domcontentloaded' });
   await dismissDialogs(page);
-  // React can render the composer first; wait specifically for message rows
-  // before taking a snapshot, but retain diagnostics for genuinely empty threads.
-  await page.locator('article,[role="article"]').first().waitFor({ state: 'visible', timeout: 10000 }).catch(() => {});
   const path = new URL(page.url()).pathname;
   if (/\/(accounts\/login|auth_platform\/|challenge\/|checkpoint\/)/.test(path))
     throw new Error('Instagram authentication challenge/login required; resume manually in the browser.');
@@ -270,7 +288,9 @@ export async function dmInboxSnapshot() {
   const path = new URL(page.url()).pathname;
   if (/\/(accounts\/login|auth_platform\/|challenge\/|checkpoint\/)/.test(path))
     return { signedIn: false, signedInUser: null, rows: [] };
-  if (!path.includes('/direct/')) await page.goto(S.dm.inboxUrl, { waitUntil: 'domcontentloaded' });
+  // Verification leaves the browser in an open conversation. Load the full,
+  // current inbox so polls do not rely on a compact or stale sidebar.
+  await page.goto(S.dm.inboxUrl, { waitUntil: 'domcontentloaded' });
   const result = await findDmRows(page, { wait: true });
   return { signedIn: Boolean(result.signedInUser), signedInUser: result.signedInUser, rows: result.rows.slice(0, 30) };
 }
