@@ -393,6 +393,12 @@ npm run selftest -- full
 
 Set `IG_SELFTEST_ON_CONNECT=true` if you want the safe level to run once automatically when the MCP server first connects. The result is written to the server log (stderr).
 
+## MCP Events
+
+Set `IG_MCP_EVENTS_FILE` to a private, persistent file path in an existing writable directory. The stdio server then advertises `instagram.message.created` and accepts signed webhook subscriptions for one signed-in `account` and one `thread_id` from `dm_list_threads`. Run one server process per subscription file.
+
+The server verifies public HTTPS callbacks before delivery and maintains subscriptions and pending retries in the event file. The DM watcher establishes a baseline before accepting a subscription. Event delivery can mark conversations as read and offers no replay cursor.
+
 ## Configuration
 
 The server reads values from the environment and from `.env` in the project root.
