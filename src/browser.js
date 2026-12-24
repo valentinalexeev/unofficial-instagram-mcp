@@ -40,10 +40,12 @@ export async function getPage() {
   }
   let page;
   // Without a listener Playwright dismisses the dialogs of every page it sees,
-  // foreign ones too. Those of our tab and its popups are still dismissed.
+  // foreign ones too. Those of our tab and its popups are answered as before.
   ctx.on('dialog', async (dialog) => {
     const from = dialog.page();
-    if (from && (from === page || await from.opener() === page)) await dialog.dismiss().catch(() => {});
+    if (!from || (from !== page && await from.opener() !== page)) return;
+    // Accepted, "leave this page?" lets the navigation go on.
+    await (dialog.type() === 'beforeunload' ? dialog.accept() : dialog.dismiss()).catch(() => {});
   });
   for (const p of ctx.pages()) {
     if (isInstagram(p.url()) && await isOwnPage(p)) { page = p; break; }
