@@ -6,6 +6,28 @@ import { env } from './config.js';
 // atau profil persisten milik sendiri (login manual sekali oleh pemilik akun).
 let cached = null;
 
+function isInstagram(url) {
+  return URL.canParse(url) && /(^|\.)instagram\.com$/.test(new URL(url).hostname);
+}
+
+// Over CDP, pages of other browser contexts (another program's private windows)
+// are listed in our context too. Only those of the default context are ours.
+async function isOwnPage(page) {
+  if (env.userDataDir) return true;
+  const sessions = [];
+  try {
+    sessions.push(await page.context().newCDPSession(page));
+    const { targetInfo } = await sessions[0].send('Target.getTargetInfo');
+    sessions.push(await page.context().browser().newBrowserCDPSession());
+    const { browserContextIds } = await sessions[1].send('Target.getBrowserContexts');
+    return !browserContextIds.includes(targetInfo.browserContextId);
+  } catch {
+    return false;
+  } finally {
+    await Promise.all(sessions.map((session) => session.detach().catch(() => {})));
+  }
+}
+
 export async function getPage() {
   if (cached?.page && !cached.page.isClosed()) return cached.page;
   let ctx;
@@ -16,7 +38,17 @@ export async function getPage() {
   } else {
     ctx = await chromium.launchPersistentContext(env.userDataDir, { headless: false, viewport: { width: 1600, height: 950 } });
   }
-  const page = ctx.pages().find((p) => p.url().includes('instagram.com')) || (await ctx.newPage());
+  let page;
+  // Without a listener Playwright dismisses the dialogs of every page it sees,
+  // foreign ones too. Those of our tab and its popups are still dismissed.
+  ctx.on('dialog', async (dialog) => {
+    const from = dialog.page();
+    if (from && (from === page || await from.opener() === page)) await dialog.dismiss().catch(() => {});
+  });
+  for (const p of ctx.pages()) {
+    if (isInstagram(p.url()) && await isOwnPage(p)) { page = p; break; }
+  }
+  page ||= await ctx.newPage();
   await page.setViewportSize({ width: 1920, height: 1000 }).catch(() => {});
   cached = { ctx, page };
   return page;
