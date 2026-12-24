@@ -1,5 +1,6 @@
 import { chromium } from 'playwright-core';
 import { env } from './config.js';
+import { rateLimit } from './ratelimit.js';
 
 // Satu koneksi browser untuk seluruh proses (server MCP / CLI / TUI).
 // TIDAK ADA login pakai password: nempel ke Chrome yang sudah login via CDP,
@@ -52,6 +53,7 @@ export async function getPage() {
   }
   page ||= await ctx.newPage();
   await page.setViewportSize({ width: 1920, height: 1000 }).catch(() => {});
+  rateLimit.guard(page);
   cached = { ctx, page };
   return page;
 }

@@ -1,12 +1,20 @@
 import { env, selectors as S, sleep, randDelay } from './config.js';
 import { getPage, dismissDialogs } from './browser.js';
+import { rateLimit, RateLimitError } from './ratelimit.js';
 
 const threadUrl = (id) => `https://www.instagram.com/direct/t/${String(id).replace(/\//g, '')}/`;
 
 // ---------- STATUS ----------
 export async function status() {
   const page = await getPage();
-  if (!page.url().includes('instagram.com')) await page.goto('https://www.instagram.com/', { waitUntil: 'domcontentloaded' });
+  try {
+    // While waiting, the open tab says nothing about the login.
+    rateLimit.check();
+    if (rateLimit.blocked || !page.url().includes('instagram.com')) await page.goto('https://www.instagram.com/', { waitUntil: 'domcontentloaded' });
+  } catch (e) {
+    if (!(e instanceof RateLimitError)) throw e;
+    return { connected: true, signedInUser: null, rateLimited: true, retryAt: e.retryAt, note: e.message, url: page.url(), dryRun: env.dryRun };
+  }
   await sleep(1500);
   const username = await page.evaluate(() => {
     const a = [...document.querySelectorAll('a')].find((x) => /'s profile picture/.test(x.getAttribute('aria-label') || '') || /profile picture/.test(x.querySelector('img')?.alt || ''));

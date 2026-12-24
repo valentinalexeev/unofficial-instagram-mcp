@@ -1,5 +1,6 @@
 import { env } from './config.js';
 import * as ig from './instagram.js';
+import { RateLimitError } from './ratelimit.js';
 
 // DM WATCHER: deteksi pesan DM BARU secara proaktif, supaya AI agent bisa
 // "tahu sendiri" ada pesan masuk tanpa disuruh polling manual.
@@ -58,8 +59,9 @@ export class DmWatcher {
     this._known = new Set(); // fingerprint yang sudah jadi baseline / sudah di-event-kan
     this._events = [];
     this._nextId = 1;
-    this._state = 'idle'; // idle | baselining | watching | signed_out | error
+    this._state = 'idle'; // idle | baselining | watching | signed_out | rate_limited | error
     this._lastStateEmitted = null;
+    this._retryAt = null; // end of the last reported rate limit wait
   }
 
   status() {
@@ -168,6 +170,13 @@ export class DmWatcher {
       }
     } catch (e) {
       this.lastError = e.message;
+      if (e instanceof RateLimitError) {
+        // Polls go on, but send nothing to Instagram until the wait is over.
+        this._state = 'rate_limited';
+        if (this._retryAt !== e.retryAt) this._emit({ type: 'watcher_state', state: 'rate_limited', reason: e.message, retryAt: e.retryAt });
+        this._retryAt = e.retryAt;
+        return;
+      }
       this._state = 'error';
       this._emitState('error', { reason: e.message });
     } finally {

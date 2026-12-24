@@ -419,6 +419,12 @@ The server reads values from the environment and from `.env` in the project root
 | `IG_SELFTEST_TARGET` | `instagram` | Account used for the follow and restore step of the full self-test. |
 | `IG_SELFTEST_DM_TARGET` | Empty | Optional. Your own second account, used once for the `dm_send_to_user` step of the full self-test. |
 
+## Rate limits
+
+When Instagram answers a page load with `429 Too Many Requests`, the server stops loading pages for 2 minutes. Each further 429 doubles the wait, up to 1 hour, and a longer `Retry-After` from Instagram is respected. The wait returns to 2 minutes after an hour without a 429.
+
+During a wait, tools that load a page fail at once with the time of the next attempt, `ig_status` returns `rateLimited` and `retryAt`, and the DM watcher reports the state `rate_limited` and resumes by itself. The wait is kept in memory, so a restart ends it.
+
 ## Safety and limits
 
 - This is an unofficial project. It is not affiliated with Meta or Instagram.
